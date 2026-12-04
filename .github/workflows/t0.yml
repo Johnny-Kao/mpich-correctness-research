@@ -1,0 +1,57 @@
+name: MPI conformance - T0 baseline
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mpi-conformance-t0
+  cancel-in-progress: false
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: pmodels/mpich
+          ref: cf3f1379287b95c0a59d6deeccd04a3d10183588
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Prepare dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool pkg-config gfortran python3 libhwloc-dev libnuma-dev
+          mkdir -p results
+          git -C upstream rev-parse HEAD | tee results/upstream-sha.txt
+      - name: Build baseline
+        working-directory: upstream
+        run: |
+          ./autogen.sh > ../results/autogen.log 2>&1 || { tail -n 80 ../results/autogen.log; exit 1; }
+          ./configure --prefix="$RUNNER_TEMP/mpich" --with-pm=hydra --with-device=ch4:ofi --with-libfabric=embedded --with-yaksa=embedded --with-mpl=embedded --with-hwloc=embedded --disable-fortran --disable-cxx --disable-doc --disable-dependency-tracking > ../results/configure.log 2>&1 || { tail -n 80 ../results/configure.log; exit 1; }
+          make -j 4 > ../results/build.log 2>&1 || { tail -n 80 ../results/build.log; exit 1; }
+          make install > ../results/install.log 2>&1 || { tail -n 80 ../results/install.log; exit 1; }
+      - name: Ordered MPI-IO conformance
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          mpicc -std=c11 -Wall -Wextra -Werror tests/ordered_read.c -o "$RUNNER_TEMP/ordered_read"
+          set +e
+          for mode in native external32; do
+            timeout 45s mpiexec -n 2 "$RUNNER_TEMP/ordered_read" "$mode" > "results/$mode.log" 2>&1
+            rc=$?
+            printf '%s exit=%s\n' "$mode" "$rc" | tee -a results/status.txt
+            cat "results/$mode.log"
+          done
+          set -e
+          grep -q '^native exit=0$' results/status.txt
+          grep -q '^external32 exit=0$' results/status.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t0-baseline-evidence
+          path: results/
+          retention-days: 7
