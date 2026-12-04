@@ -1,0 +1,53 @@
+--- a/src/mpid/ch4/netmod/ucx/ucx_rma.h
++++ b/src/mpid/ch4/netmod/ucx/ucx_rma.h
+@@ -48,12 +48,17 @@
+         status = ucp_put_nbi(ep, origin_addr, size, base + offset, win_info->rkey);
+         if (status == UCS_INPROGRESS)
+             MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH_LOCAL;
+-        else if (status == UCS_OK)
++        else if (status == UCS_OK) {
+             /* UCX 1.4 spec: completed immediately if returns UCS_OK.
+              * FIXME: is it local completion or remote ? Now we assume local,
+-             * so we need flush to ensure remote completion.*/
+-            MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH;
+-        else
++             * so we need flush to ensure remote completion.
++             * Do not downgrade an outstanding FLUSH_LOCAL from an earlier
++             * asynchronous put to the same target: its local completion is
++             * still pending and MPI_Win_flush_local must wait for it. */
++            if (MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync !=
++                MPIDI_UCX_WIN_SYNC_FLUSH_LOCAL)
++                MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH;
++        } else
+             MPIDI_UCX_CHK_STATUS(status);
+         goto fn_exit;
+     }
+@@ -63,8 +68,12 @@
+     if (ucp_request == UCS_OK) {
+         /* UCX 1.4 spec: completed immediately if returns UCS_OK.
+          * FIXME: is it local completion or remote ? Now we assume local,
+-         * so we need flush to ensure remote completion.*/
+-        MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH;
++         * so we need flush to ensure remote completion.
++         * Do not downgrade an outstanding FLUSH_LOCAL from an earlier
++         * asynchronous put to the same target. */
++        if (MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync !=
++            MPIDI_UCX_WIN_SYNC_FLUSH_LOCAL)
++            MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH;
+     } else {
+         MPIDI_UCX_CHK_REQUEST(ucp_request);
+ 
+@@ -117,8 +126,11 @@
+     status = ucp_put(ep, buffer, size, base + offset, win_info->rkey);
+     MPIDI_UCX_CHK_STATUS(status);
+ 
+-    /* Only need remote flush */
+-    MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH;
++    /* Only need remote flush for this blocking put, but do not downgrade an
++     * outstanding FLUSH_LOCAL from an earlier asynchronous put to the same
++     * target. */
++    if (MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync != MPIDI_UCX_WIN_SYNC_FLUSH_LOCAL)
++        MPIDI_UCX_WIN(win).target_sync[target_rank].need_sync = MPIDI_UCX_WIN_SYNC_FLUSH;
+ 
+   fn_exit:
+     MPL_free(buffer);

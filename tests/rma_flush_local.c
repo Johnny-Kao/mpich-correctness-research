@@ -119,7 +119,7 @@ int main(int argc, char **argv)
         if (rank == TARGET) {
             int bad = 0;
             for (MPI_Aint i = 0; i < BIG_INTS; i++) {
-                if (winbuf[i] == POISON) {
+                if ((unsigned int) winbuf[i] == POISON) {
                     bad = 1;
                     if (first_bad_index < 0) first_bad_index = (long) i;
                     break;

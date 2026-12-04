@@ -1,4 +1,4 @@
-name: P4 - UCX RMA flush_local need_sync
+name: P4 - UCX RMA flush_local need_sync (RED attempt + fix)
 on:
   workflow_dispatch:
 permissions:
@@ -9,7 +9,7 @@ concurrency:
 jobs:
   ucx-rma:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,7 +28,7 @@ jobs:
           mkdir -p results
           git -C upstream rev-parse HEAD | tee results/upstream-sha.txt
           ucx_info -v 2>&1 | tee results/ucx-version.txt || true
-      - name: Build (ch4:ucx, no ch4 shmmods so intranode routes through UCX)
+      - name: Configure + build baseline (ch4:ucx, no ch4 shmmods)
         working-directory: upstream
         run: |
           ./autogen.sh > ../results/autogen.log 2>&1 || { tail -n 80 ../results/autogen.log; exit 1; }
@@ -37,33 +37,65 @@ jobs:
             --with-yaksa=embedded --with-mpl=embedded --with-hwloc=embedded \
             --disable-fortran --disable-cxx --disable-doc --disable-dependency-tracking \
             > ../results/configure.log 2>&1 || { tail -n 80 ../results/configure.log; exit 1; }
-          grep -iE 'device|shmmod|ucx' ../results/configure.log | tail -n 40 | tee ../results/configure-summary.txt || true
           make -j 4 > ../results/build.log 2>&1 || { tail -n 80 ../results/build.log; exit 1; }
           make install > ../results/install.log 2>&1 || { tail -n 80 ../results/install.log; exit 1; }
-      - name: Sanity - device actually ch4:ucx
+      - name: Sanity - device is ch4:ucx
         run: |
           export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
           mpichversion | tee results/mpichversion.txt
           grep -q 'ch4:ucx' results/mpichversion.txt
-      - name: Run RMA flush_local probe under several UCX transports
+      - name: RED attempt - provoke the interleaving on baseline
         run: |
           export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
           mpicc -std=c11 -Wall -Wextra tests/rma_flush_local.c -o "$RUNNER_TEMP/rma_flush_local"
           set +e
-          for tls in "tcp" "tcp,sm" "all"; do
-            echo "===== UCX_TLS=$tls =====" | tee -a results/rma.log
-            UCX_TLS="$tls" timeout 90s mpiexec -n 2 "$RUNNER_TEMP/rma_flush_local" >> results/rma.log 2>&1
-            echo "UCX_TLS=$tls exit=$?" | tee -a results/status.txt
+          # Force the big put into rendezvous (async -> UCS_INPROGRESS -> FLUSH_LOCAL)
+          # while the tiny put stays eager (sync -> UCS_OK -> FLUSH), which is the
+          # interleaving that drops the local-completion obligation.
+          run() { desc="$1"; shift
+            echo "===== $desc =====" | tee -a results/red.log
+            env "$@" timeout 120s mpiexec -n 2 "$RUNNER_TEMP/rma_flush_local" >> results/red.log 2>&1
+            echo "$desc exit=$?" | tee -a results/status.txt
+          }
+          run "tcp rndv=8k"      UCX_TLS=tcp      UCX_RNDV_THRESH=8192
+          run "tcp rndv=64k"     UCX_TLS=tcp      UCX_RNDV_THRESH=65536
+          run "tcp default"      UCX_TLS=tcp
+          run "tcp,sm rndv=8k"   UCX_TLS=tcp,sm   UCX_RNDV_THRESH=8192
+          set -e
+          cat results/red.log
+          echo "---- baseline verdict ----"
+          if grep -q 'silent RMA corruption' results/red.log; then
+            echo "RED: dynamic corruption reproduced on baseline" | tee results/verdict.txt
+          else
+            echo "INCONCLUSIVE: no corruption triggered on this CI host (no RDMA); static proof stands" | tee results/verdict.txt
+          fi
+      - name: Apply P4 fix patch + rebuild
+        working-directory: upstream
+        run: |
+          git apply --verbose "$GITHUB_WORKSPACE/patches/p4-ucx-rma-need-sync.patch"
+          make -j 4 > ../results/rebuild.log 2>&1 || { tail -n 120 ../results/rebuild.log; exit 1; }
+          make install > ../results/reinstall.log 2>&1 || { tail -n 80 ../results/reinstall.log; exit 1; }
+      - name: GREEN - patched must compile and keep RMA correct
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          # Recompile against the rebuilt library (robust whether libs are shared or static).
+          mpicc -std=c11 -Wall -Wextra tests/rma_flush_local.c -o "$RUNNER_TEMP/rma_flush_local_fixed"
+          set +e
+          ok=1
+          for cfg in "UCX_TLS=tcp UCX_RNDV_THRESH=8192" "UCX_TLS=tcp" "UCX_TLS=tcp,sm UCX_RNDV_THRESH=8192"; do
+            echo "===== patched: $cfg =====" | tee -a results/green.log
+            env $cfg timeout 120s mpiexec -n 2 "$RUNNER_TEMP/rma_flush_local_fixed" >> results/green.log 2>&1
+            rc=$?
+            echo "patched[$cfg] exit=$rc" | tee -a results/status.txt
+            [ "$rc" -eq 0 ] || ok=0
           done
           set -e
-          cat results/rma.log
-          echo "---- verdict ----"
-          if grep -q 'silent RMA corruption' results/rma.log; then
-            echo "RED: dynamic corruption reproduced"
-          else
-            echo "INCONCLUSIVE: no corruption observed this run (race; static proof still stands)"
-          fi
+          cat results/green.log
+          echo "--- assert patched clean (no corruption, no crash) ---"
+          ! grep -q 'silent RMA corruption' results/green.log
+          test "$ok" -eq 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
