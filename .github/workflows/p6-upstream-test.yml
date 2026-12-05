@@ -36,8 +36,14 @@ jobs:
           awk '/^noinst_PROGRAMS = / && !d {print; print "    rd_end_noncontig \\"; d=1; next} {print}' \
               test/mpi/io/Makefile.am > test/mpi/io/Makefile.am.new && mv test/mpi/io/Makefile.am.new test/mpi/io/Makefile.am
           printf 'rd_end_noncontig 2\n' >> test/mpi/io/testlist.in
+          # register the test function so gen_all_mpitests.py emits its
+          # _LDADD = $(run_mpitests_obj) ... (the object that supplies main)
+          awk '/^io\/rd_end$/ && !d {print; print "io/rd_end_noncontig"; d=1; next} {print}' \
+              test/mpi/maint/all_mpitests.txt > test/mpi/maint/all_mpitests.txt.new \
+              && mv test/mpi/maint/all_mpitests.txt.new test/mpi/maint/all_mpitests.txt
           echo "--- noinst_PROGRAMS head ---"; grep -A3 '^noinst_PROGRAMS = ' test/mpi/io/Makefile.am | head -4
           echo "--- testlist.in tail ---"; tail -3 test/mpi/io/testlist.in
+          echo "--- all_mpitests.txt around rd_end ---"; grep -nE '^io/rd_end' test/mpi/maint/all_mpitests.txt
       - name: Build + install MPICH (ch4:ofi)
         working-directory: upstream
         run: |
