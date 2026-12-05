@@ -31,10 +31,12 @@ jobs:
         working-directory: upstream
         run: |
           cp "$GITHUB_WORKSPACE/staging-candidate/test/mpi/io/rd_end_noncontig.c" test/mpi/io/rd_end_noncontig.c
-          # register the program (automake) and the test (runtests)
-          printf '\nnoinst_PROGRAMS += rd_end_noncontig\n' >> test/mpi/io/Makefile.am
+          # add the program to the first noinst_PROGRAMS list, exactly like its siblings,
+          # so it inherits the global LDADD (libmtest_single.la, which provides main)
+          awk '/^noinst_PROGRAMS = / && !d {print; print "    rd_end_noncontig \\"; d=1; next} {print}' \
+              test/mpi/io/Makefile.am > test/mpi/io/Makefile.am.new && mv test/mpi/io/Makefile.am.new test/mpi/io/Makefile.am
           printf 'rd_end_noncontig 2\n' >> test/mpi/io/testlist.in
-          echo "--- Makefile.am tail ---"; tail -5 test/mpi/io/Makefile.am
+          echo "--- noinst_PROGRAMS head ---"; grep -A3 '^noinst_PROGRAMS = ' test/mpi/io/Makefile.am | head -4
           echo "--- testlist.in tail ---"; tail -3 test/mpi/io/testlist.in
       - name: Build + install MPICH (ch4:ofi)
         working-directory: upstream
