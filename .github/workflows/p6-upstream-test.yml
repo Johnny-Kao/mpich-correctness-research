@@ -48,8 +48,9 @@ jobs:
         run: |
           export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
           ./configure --with-mpi="$RUNNER_TEMP/mpich" > ../../../results/test-configure.log 2>&1 || { tail -n 80 ../../../results/test-configure.log; exit 1; }
-          make -C util > ../../../results/test-util.log 2>&1 || { tail -n 120 ../../../results/test-util.log; exit 1; }
-          make -C io rd_end_noncontig > ../../../results/test-build.log 2>&1 || { tail -n 120 ../../../results/test-build.log; exit 1; }
+          make -C util all > ../../../results/test-util.log 2>&1 || { tail -n 120 ../../../results/test-util.log; exit 1; }
+          make -C util libmtest_single.la >> ../../../results/test-util.log 2>&1 || true
+          make -C io all > ../../../results/test-build.log 2>&1 || { tail -n 150 ../../../results/test-build.log; exit 1; }
           test -x io/rd_end_noncontig && echo "built io/rd_end_noncontig"
       - name: RED - run the MTest test on baseline (bug expected)
         working-directory: upstream/test/mpi
@@ -69,7 +70,7 @@ jobs:
           git apply --verbose "$GITHUB_WORKSPACE/patches/p6-ad_read_str-eof.patch"
           make -j 4 > ../results/rebuild.log 2>&1 || { tail -n 120 ../results/rebuild.log; exit 1; }
           make install > ../results/reinstall.log 2>&1 || { tail -n 80 ../results/reinstall.log; exit 1; }
-          make -C test/mpi/io rd_end_noncontig > ../results/test-rebuild.log 2>&1 || { tail -n 120 ../results/test-rebuild.log; exit 1; }
+          make -C test/mpi/io all > ../results/test-rebuild.log 2>&1 || { tail -n 150 ../results/test-rebuild.log; exit 1; }
       - name: GREEN - run the MTest test on patched (must pass)
         working-directory: upstream/test/mpi
         run: |
