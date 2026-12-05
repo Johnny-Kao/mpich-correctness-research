@@ -1,0 +1,92 @@
+name: P6 - upstream MTest form (rd_end_noncontig) RED then GREEN
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mpi-p6-upstream
+  cancel-in-progress: false
+jobs:
+  upstream-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: pmodels/mpich
+          ref: cf3f1379287b95c0a59d6deeccd04a3d10183588
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Prepare dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends autoconf automake libtool pkg-config gfortran python3 libhwloc-dev libnuma-dev
+          mkdir -p results
+          git -C upstream rev-parse HEAD | tee results/upstream-sha.txt
+      - name: Inject the exact submission artifacts (commit 2) before autogen
+        working-directory: upstream
+        run: |
+          cp "$GITHUB_WORKSPACE/staging-candidate/test/mpi/io/rd_end_noncontig.c" test/mpi/io/rd_end_noncontig.c
+          # register the program (automake) and the test (runtests)
+          printf '\nnoinst_PROGRAMS += rd_end_noncontig\n' >> test/mpi/io/Makefile.am
+          printf 'rd_end_noncontig 2\n' >> test/mpi/io/testlist.in
+          echo "--- Makefile.am tail ---"; tail -5 test/mpi/io/Makefile.am
+          echo "--- testlist.in tail ---"; tail -3 test/mpi/io/testlist.in
+      - name: Build + install MPICH (ch4:ofi)
+        working-directory: upstream
+        run: |
+          ./autogen.sh > ../results/autogen.log 2>&1 || { tail -n 80 ../results/autogen.log; exit 1; }
+          ./configure --prefix="$RUNNER_TEMP/mpich" --with-pm=hydra --with-device=ch4:ofi --with-libfabric=embedded --with-yaksa=embedded --with-mpl=embedded --with-hwloc=embedded --disable-fortran --disable-cxx --disable-doc --disable-dependency-tracking > ../results/configure.log 2>&1 || { tail -n 80 ../results/configure.log; exit 1; }
+          make -j 4 > ../results/build.log 2>&1 || { tail -n 80 ../results/build.log; exit 1; }
+          make install > ../results/install.log 2>&1 || { tail -n 80 ../results/install.log; exit 1; }
+      - name: Configure + build the MTest test suite (io)
+        working-directory: upstream/test/mpi
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          ./configure --with-mpi="$RUNNER_TEMP/mpich" > ../../../results/test-configure.log 2>&1 || { tail -n 80 ../../../results/test-configure.log; exit 1; }
+          make -C util > ../../../results/test-util.log 2>&1 || { tail -n 120 ../../../results/test-util.log; exit 1; }
+          make -C io rd_end_noncontig > ../../../results/test-build.log 2>&1 || { tail -n 120 ../../../results/test-build.log; exit 1; }
+          test -x io/rd_end_noncontig && echo "built io/rd_end_noncontig"
+      - name: RED - run the MTest test on baseline (bug expected)
+        working-directory: upstream/test/mpi
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          set +e
+          timeout 60s mpiexec -n 2 ./io/rd_end_noncontig > ../../../results/red.log 2>&1
+          echo "baseline exit=$?" | tee ../../../results/status.txt
+          set -e
+          cat ../../../results/red.log || true
+          echo "--- assert RED: the count-mismatch error must appear ---"
+          grep -q 'status must reflect bytes actually read at EOF' ../../../results/red.log
+      - name: Apply P6 fix + rebuild library and test
+        working-directory: upstream
+        run: |
+          git apply --verbose "$GITHUB_WORKSPACE/patches/p6-ad_read_str-eof.patch"
+          make -j 4 > ../results/rebuild.log 2>&1 || { tail -n 120 ../results/rebuild.log; exit 1; }
+          make install > ../results/reinstall.log 2>&1 || { tail -n 80 ../results/reinstall.log; exit 1; }
+          make -C test/mpi/io rd_end_noncontig > ../results/test-rebuild.log 2>&1 || { tail -n 120 ../results/test-rebuild.log; exit 1; }
+      - name: GREEN - run the MTest test on patched (must pass)
+        working-directory: upstream/test/mpi
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          set +e
+          timeout 60s mpiexec -n 2 ./io/rd_end_noncontig > ../../../results/green.log 2>&1
+          rc=$?
+          echo "patched exit=$rc" | tee -a ../../../results/status.txt
+          set -e
+          cat ../../../results/green.log || true
+          echo "--- assert GREEN: no count-mismatch error, clean exit ---"
+          ! grep -q 'status must reflect bytes actually read at EOF' ../../../results/green.log
+          test "$rc" -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p6-upstream-test-evidence
+          path: results/
+          retention-days: 7
