@@ -39,7 +39,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef BIG_INTS
 #define BIG_INTS  (4 * 1024 * 1024)   /* 16 MiB payload to lengthen the transfer */
+#endif
 #define ITERS     200
 #define GOOD      0x11111111
 #define POISON    0xEEEEEEEE

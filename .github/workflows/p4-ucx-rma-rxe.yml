@@ -48,7 +48,11 @@ jobs:
         run: |
           export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
           export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
-          mpicc -std=c11 -Wall -Wextra tests/rma_flush_local.c -o "$RUNNER_TEMP/rma_flush_local"
+          # soft-RoCE must pin (register) memory; raise the locked-memory limit
+          # and keep the payload small enough to register under it.
+          ulimit -l unlimited 2>/dev/null || ulimit -l 4194304 2>/dev/null || true
+          echo "ulimit -l = $(ulimit -l)" | tee results/ulimit.txt
+          mpicc -std=c11 -Wall -Wextra -DBIG_INTS=524288 tests/rma_flush_local.c -o "$RUNNER_TEMP/rma_flush_local"
           set +e
           run() { desc="$1"; shift
             echo "===== $desc =====" | tee -a results/red.log
