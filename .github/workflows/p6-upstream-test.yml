@@ -1,10 +1,10 @@
-name: P6 - upstream MTest form (rd_end_noncontig) RED then GREEN
+name: P6 - review read status RED GREEN and layout matrix
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: mpi-p6-upstream
+  group: mpi-p6-read-status
   cancel-in-progress: false
 jobs:
   upstream-test:
@@ -78,6 +78,20 @@ jobs:
           cat ../../../results/red.log || true
           echo "--- assert RED: the count-mismatch error must appear ---"
           grep -q 'status must reflect bytes actually read at EOF' ../../../results/red.log
+      - name: RED - layout matrix on baseline
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          mpicc -Wall -Wextra tests/p6-read-status-matrix.c -o "$RUNNER_TEMP/p6-matrix"
+          set +e
+          timeout 60s mpiexec -n 2 "$RUNNER_TEMP/p6-matrix" > results/matrix-red.log 2>&1
+          rc=$?
+          set -e
+          cat results/matrix-red.log
+          test "$rc" -eq 1
+          grep -q 'EOF COUNT' results/matrix-red.log
+          ! grep -Eq 'NORMAL|DATA ' results/matrix-red.log
+          test "$(grep -c '^CASE ' results/matrix-red.log)" -eq 20
       - name: Apply P6 fix + rebuild library and test
         working-directory: upstream
         run: |
@@ -99,6 +113,15 @@ jobs:
           echo "--- assert GREEN: no count-mismatch error, clean exit ---"
           ! grep -q 'status must reflect bytes actually read at EOF' ../../../results/green.log
           test "$rc" -eq 0
+      - name: GREEN - layout matrix on patched MPICH
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          mpicc -Wall -Wextra tests/p6-read-status-matrix.c -o "$RUNNER_TEMP/p6-matrix"
+          timeout 60s mpiexec -n 2 "$RUNNER_TEMP/p6-matrix" > results/matrix-green.log 2>&1 || { cat results/matrix-green.log; exit 1; }
+          cat results/matrix-green.log
+          test "$(grep -c '^CASE ' results/matrix-green.log)" -eq 20
+          ! grep -Eq 'COUNT |DATA |NORMAL' results/matrix-green.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
