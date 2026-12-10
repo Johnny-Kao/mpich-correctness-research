@@ -1,10 +1,10 @@
-name: P6 - review read status RED GREEN and layout matrix
+name: P6 - staging 8233 exact commit QC
 on:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: mpi-p6-read-status
+  group: mpi-p6-staging-8233
   cancel-in-progress: false
 jobs:
   upstream-test:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: pmodels/mpich
-          ref: cf3f1379287b95c0a59d6deeccd04a3d10183588
+          ref: 15c9b3a6368ff83bb8dba432fc02dc60f4e7e7ec
           path: upstream
           submodules: recursive
           persist-credentials: false
@@ -27,23 +27,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends autoconf automake libtool pkg-config gfortran python3 libhwloc-dev libnuma-dev
           mkdir -p results
           git -C upstream rev-parse HEAD | tee results/upstream-sha.txt
-      - name: Inject the exact submission artifacts (commit 2) before autogen
+      - name: Fetch exact staging commit and inject only its test files for RED
         working-directory: upstream
         run: |
-          cp "$GITHUB_WORKSPACE/staging-candidate/test/mpi/io/rd_end_noncontig.c" test/mpi/io/rd_end_noncontig.c
-          # add the program to the first noinst_PROGRAMS list, exactly like its siblings,
-          # so it inherits the global LDADD (libmtest_single.la, which provides main)
-          awk '/^noinst_PROGRAMS = / && !d {print; print "    rd_end_noncontig \\"; d=1; next} {print}' \
-              test/mpi/io/Makefile.am > test/mpi/io/Makefile.am.new && mv test/mpi/io/Makefile.am.new test/mpi/io/Makefile.am
-          printf 'rd_end_noncontig 2\n' >> test/mpi/io/testlist.in
-          # register the test function so gen_all_mpitests.py emits its
-          # _LDADD = $(run_mpitests_obj) ... (the object that supplies main)
-          awk '/^io\/rd_end$/ && !d {print; print "io/rd_end_noncontig"; d=1; next} {print}' \
-              test/mpi/maint/all_mpitests.txt > test/mpi/maint/all_mpitests.txt.new \
-              && mv test/mpi/maint/all_mpitests.txt.new test/mpi/maint/all_mpitests.txt
-          echo "--- noinst_PROGRAMS head ---"; grep -A3 '^noinst_PROGRAMS = ' test/mpi/io/Makefile.am | head -4
-          echo "--- testlist.in tail ---"; tail -3 test/mpi/io/testlist.in
-          echo "--- all_mpitests.txt around rd_end ---"; grep -nE '^io/rd_end' test/mpi/maint/all_mpitests.txt
+          git fetch --no-tags https://github.com/Johnny-Kao/mpich.git 9a2278cf2bdf15a69bc38840800cd8873e3d2223
+          test "$(git rev-parse FETCH_HEAD)" = "9a2278cf2bdf15a69bc38840800cd8873e3d2223"
+          test "$(git rev-parse FETCH_HEAD~2)" = "15c9b3a6368ff83bb8dba432fc02dc60f4e7e7ec"
+          git diff --check HEAD FETCH_HEAD
+          git diff --stat HEAD FETCH_HEAD | tee ../results/staging-diff.txt
+          git log --format='%h %s' HEAD..FETCH_HEAD | tee ../results/staging-commits.txt
+          git checkout FETCH_HEAD -- test/mpi/io/Makefile.am test/mpi/io/rd_end_noncontig.c test/mpi/io/testlist.in test/mpi/maint/all_mpitests.txt
+          git diff --exit-code HEAD -- src/mpi/romio/adio/common/ad_read_str.c
+          git diff --exit-code FETCH_HEAD -- test/mpi/io/Makefile.am test/mpi/io/rd_end_noncontig.c test/mpi/io/testlist.in test/mpi/maint/all_mpitests.txt
       - name: Build + install MPICH (ch4:ofi)
         working-directory: upstream
         run: |
@@ -96,6 +91,9 @@ jobs:
         working-directory: upstream
         run: |
           git apply --verbose "$GITHUB_WORKSPACE/patches/p6-ad_read_str-eof.patch"
+          git diff --exit-code 9a2278cf2bdf15a69bc38840800cd8873e3d2223 -- src/mpi/romio/adio/common/ad_read_str.c test/mpi/io/Makefile.am test/mpi/io/rd_end_noncontig.c test/mpi/io/testlist.in test/mpi/maint/all_mpitests.txt
+          git checkout 9a2278cf2bdf15a69bc38840800cd8873e3d2223 -- src/mpi/romio/adio/common/ad_read_str.c
+          git diff --exit-code 9a2278cf2bdf15a69bc38840800cd8873e3d2223 -- src/mpi/romio/adio/common/ad_read_str.c test/mpi/io/Makefile.am test/mpi/io/rd_end_noncontig.c test/mpi/io/testlist.in test/mpi/maint/all_mpitests.txt
           make -j 4 > ../results/rebuild.log 2>&1 || { tail -n 120 ../results/rebuild.log; exit 1; }
           make install > ../results/reinstall.log 2>&1 || { tail -n 80 ../results/reinstall.log; exit 1; }
           make -C test/mpi/io all > ../results/test-rebuild.log 2>&1 || { tail -n 150 ../results/test-rebuild.log; exit 1; }
@@ -122,6 +120,13 @@ jobs:
           cat results/matrix-green.log
           test "$(grep -c '^CASE ' results/matrix-green.log)" -eq 20
           ! grep -Eq 'COUNT |DATA |NORMAL' results/matrix-green.log
+      - name: Existing ROMIO contiguous EOF regression
+        working-directory: upstream/test/mpi
+        run: |
+          export PATH="$RUNNER_TEMP/mpich/bin:$PATH"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/mpich/lib:${LD_LIBRARY_PATH:-}"
+          timeout 60s mpiexec -n 2 ./io/rd_end > ../../../results/rd_end.log 2>&1 || { cat ../../../results/rd_end.log; exit 1; }
+          cat ../../../results/rd_end.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
